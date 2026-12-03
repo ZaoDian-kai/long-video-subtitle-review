@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>字幕修正记录</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #13233d;
+      --muted: #536179;
+      --line: #dce4ee;
+      --blue: #194c97;
+      --red: #a02431;
+      --red-line: #ebbbc2;
+      --rose: #fff0f1;
+      --paper: #f4f7fb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--paper);
+      font: 15px/1.6 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    }
+    header { padding: 32px max(20px, calc((100vw - 1248px) / 2)); color: white; background: #132744; }
+    main { max-width: 1288px; margin: auto; padding: 20px; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(24px, 4vw, 36px); }
+    h2 { font-size: 22px; }
+    h3 { font-size: 17px; }
+    section, .toolbar { margin-bottom: 20px; }
+    .toolbar, .section-head, .video-head, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+    .section-head, .video-head { justify-content: space-between; }
+    .toolbar { align-items: end; position: sticky; top: 0; z-index: 2; background: var(--paper); padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .toolbar label, .editor-label { display: grid; gap: 4px; font-weight: 600; }
+    .toolbar label.check { display: flex; align-items: center; min-height: 38px; }
+    input, select, button, textarea { font: inherit; }
+    input[type="search"], select, textarea {
+      width: 100%;
+      min-height: 38px;
+      padding: 5px 9px;
+      border: 1px solid #a3b2c5;
+      border-radius: 6px;
+      color: var(--ink);
+      background: white;
+    }
+    input[type="search"] { width: min(320px, 86vw); }
+    button {
+      padding: 5px 10px;
+      border: 1px solid #a3b2c5;
+      border-radius: 6px;
+      background: white;
+      color: var(--blue);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #eaf2ff; }
+    button:disabled { color: var(--muted); background: #edf1f6; cursor: default; }
+    button.primary:not(:disabled) { color: white; background: var(--blue); border-color: var(--blue); }
+    :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+    .panel, .video {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: white;
+      padding: 16px;
+    }
+    .panel { border-color: var(--red-line); }
+    .video { margin-top: 12px; }
+    .priority { color: var(--red); }
+    .review-card {
+      margin-top: 10px;
+      padding: 12px 14px;
+      background: var(--rose);
+      border-left: 4px solid var(--red);
+      border-radius: 6px;
+    }
+    .review-card.confirmed { background: var(--paper); border-color: #a3b2c5; }
+    .review-card .actions, .video .message { margin-top: 8px; }
+    .pair { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px 18px; margin: 6px 0; }
+    .muted, small { color: var(--muted); }
+    small { display: block; }
+    .issue, .error { color: var(--red); }
+    .message:empty { display: none; }
+    .caption { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .caption + .caption { margin-top: 7px; }
+    .reason { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .table { margin-top: 12px; overflow-x: auto; }
+    table { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; text-align: left; }
+    th { background: #edf3fa; font-size: 14px; }
+    th:nth-child(1) { width: 18%; }
+    th:nth-child(4) { width: 23%; }
+    th:nth-child(5) { width: 72px; }
+    th, td { padding: 8px 10px; vertical-align: top; border-bottom: 1px solid var(--line); }
+    tr.revised > td { background: var(--rose); }
+    tr.current-match > td { background: #fff1b5; box-shadow: inset 0 2px #a66b0a, inset 0 -2px #a66b0a; }
+    .time { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .status { margin-top: 4px; font-weight: 600; }
+    .source-count { min-height: 1.6em; }
+    dialog { width: min(640px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 10px; padding: 20px; color: var(--ink); }
+    dialog::backdrop { background: rgb(19 39 68 / 44%); }
+    .editor-label { margin: 12px 0; }
+    textarea { min-height: 100px; resize: vertical; }
+    #edit-error { margin-bottom: 8px; }
+    [hidden] { display: none !important; }
+    @media (max-width: 640px) {
+      main { padding: 12px; }
+      .panel, .video { padding: 12px; }
+      .pair { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header><h1>字幕修正记录</h1></header>
+  <main>
+    <div class="toolbar" aria-label="字幕筛选">
+      <label>视频<select id="video-filter"><option value="">全部视频</option></select></label>
+      <label>定位字幕<input type="search" id="query" placeholder="字幕、时间码、条号或修订依据"></label>
+      <div class="actions" aria-label="搜索结果导航">
+        <button type="button" id="prev-match" title="Shift + Enter">上一处</button>
+        <button type="button" id="next-match" title="Enter">下一处</button>
+        <span id="match-count" role="status" aria-live="polite"></span>
+      </div>
+      <label class="check"><input type="checkbox" id="changed-only">只看修订</label>
+    </div>
+    <section class="panel" aria-labelledby="priority-title">
+      <div class="section-head">
+        <h2 id="priority-title" class="priority">优先确认</h2>
+        <p id="priority-count" class="muted" role="status"></p>
+      </div>
+      <div id="pending"></div>
+    </section>
+    <section aria-labelledby="full-title">
+      <h2 id="full-title">完整字幕</h2>
+      <p id="result" class="source-count muted" role="status"></p>
+      <div id="videos"></div>
+    </section>
+    <noscript><p class="error">请启用 JavaScript 后打开审核网页。</p></noscript>
+  </main>
+  <dialog id="editor" aria-labelledby="edit-title">
+    <form id="edit-form">
+      <h2 id="edit-title">编辑字幕</h2>
+      <p id="edit-time" class="time muted"></p>
+      <p id="edit-context" class="reason muted"></p>
+      <label class="editor-label">正确字幕<textarea id="edit-text" spellcheck="false"></textarea></label>
+      <p id="edit-error" class="message error" role="alert"></p>
+      <div class="actions">
+        <button type="submit" id="edit-save" class="primary">保存编辑</button>
+        <button type="button" id="edit-cancel">取消</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="application/json" id="review-data"><!-- REVIEW_DATA --></script>
+  <script>/* REVIEW_SCRIPT */</script>
+</body>
+</html>

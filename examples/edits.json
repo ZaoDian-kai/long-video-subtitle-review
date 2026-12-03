@@ -1,0 +1,49 @@
+{
+  "videos": [
+    {
+      "id": "demo",
+      "title": "工作坊字幕练习",
+      "version": "虚构示例",
+      "baseline": "baseline.srt",
+      "output": "工作坊字幕_候选.srt",
+      "coverage_note": "虚构字幕及时间码，用于演示审校清单和网页导出。",
+      "edits": [
+        {
+          "first": 1,
+          "kind": "resegment",
+          "reason": "按动作和评价换两条，保留强调",
+          "cues": [
+            {
+              "start_ms": 1000,
+              "end_ms": 2200,
+              "text": "先检查设备设置"
+            },
+            {
+              "start_ms": 2200,
+              "end_ms": 4000,
+              "text": "这一步非常非常重要"
+            }
+          ]
+        },
+        {
+          "first": 2,
+          "text": "这个方案needs testing（需要测试）",
+          "reason": "补英文释义"
+        },
+        {
+          "first": 3,
+          "text": "Please check the settings before you start.\n请在开始前核对设置",
+          "reason": "补中文译文"
+        }
+      ],
+      "pending": [
+        {
+          "cue": 5,
+          "time": "00:00:11,000",
+          "text": "演示了三次",
+          "reason": "示例待核项，用于测试网页确认"
+        }
+      ]
+    }
+  ]
+}
