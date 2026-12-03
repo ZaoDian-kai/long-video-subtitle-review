@@ -2,6 +2,10 @@
 
 给 WorkBuddy、Codex、Claude Code 等智能体用的长视频字幕工作流。适合课程、讲座和会议。可以从视频生成带时码的底稿，也可以从已有 SRT 或 TXT 开始。审核按原话做局部修订，输出完整 SRT 和可搜索、编辑、确认及下载的离线 HTML 审核记录。
 
+## 更新到 1.1.0
+
+长片会按时段保存审校进度。遇到英文和中文切分不同，以带时码的英文片段配译。局部复核仍有疑点时保存待核项，其他可独立确认的片段继续处理。已有安装可重新导入最新版 ZIP，开启新对话后用已有工作稿和进度续做。
+
 ## 安装
 
 ### WorkBuddy
@@ -36,7 +40,7 @@
 在仓库根目录执行以下命令，第二条命令会新建 `demo-output` 目录。若系统使用 `python3`，替换命令中的 `python`。
 
 ```sh
-python long-video-subtitle-review/scripts/deliver.py examples/edits.json --check
+python long-video-subtitle-review/scripts/deliver.py examples/edits.json --check --summary
 python long-video-subtitle-review/scripts/deliver.py examples/edits.json demo-output
 ```
 

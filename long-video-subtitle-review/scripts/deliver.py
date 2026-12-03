@@ -347,6 +347,24 @@ def source_text_changes(audit):
     return changes
 
 
+def is_mixed_single_line(text):
+    return '\n' not in text and HAN.search(text) is not None and re.search(r'[A-Za-z]', text) is not None
+
+
+def preflight_summary(manifest):
+    return [
+        {
+            'id': video['id'], 'title': video['title'],
+            'cue_count': len(cues), 'first_last': span(cues),
+            'bilingual_count': sum('\n' in cue.text for cue in cues),
+            'mixed_language_count': sum(is_mixed_single_line(cue.text) for cue in cues),
+            'repeated_han_count': sum(REPEATED_HAN.search(cue.text) is not None for cue in cues),
+            'pending_count': len(video.get('pending', [])),
+        }
+        for video, _, cues, _ in prepare_delivery(manifest)
+    ]
+
+
 def preflight(manifest):
     return [
         {'id': video['id'], 'title': video['title'], 'cues': [
@@ -355,7 +373,7 @@ def preflight(manifest):
             for number, cue in enumerate(cues, 1)
         ], 'mixed_language_cues': [
             number for number, cue in enumerate(cues, 1)
-            if '\n' not in cue.text and HAN.search(cue.text) and re.search(r'[A-Za-z]', cue.text)
+            if is_mixed_single_line(cue.text)
         ], 'source_text_changes': source_text_changes(audit)}
         for video, _, cues, audit in prepare_delivery(manifest)
     ]
@@ -382,14 +400,20 @@ def main():
     parser.add_argument('manifest', type=Path)
     parser.add_argument('output_directory', type=Path, nargs='?')
     parser.add_argument('--check', action='store_true', help='预检并输出候选稿 JSON，不写交付文件')
+    parser.add_argument('--summary', action='store_true', help='配合 --check 仅输出校验摘要')
     args = parser.parse_args()
+    if args.summary and not args.check:
+        parser.error('--summary 需要配合 --check')
     if args.check and args.output_directory is not None:
         parser.error('--check 无需指定交付目录')
     if not args.check and args.output_directory is None:
         parser.error('正式导出需要交付目录')
     try:
         manifest = args.manifest.resolve()
-        result = preflight(manifest) if args.check else deliver(manifest, args.output_directory.resolve())
+        if args.check:
+            result = preflight_summary(manifest) if args.summary else preflight(manifest)
+        else:
+            result = deliver(manifest, args.output_directory.resolve())
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.exit(1, f'{error}\n')
