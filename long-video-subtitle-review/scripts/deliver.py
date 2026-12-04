@@ -232,6 +232,24 @@ def review_items(video, cues):
     return items
 
 
+def review_setup(video, cue_count, item_count):
+    review = video.get('review', {})
+
+    def index(number, count, label):
+        if not 1 <= integer(number, label) <= count:
+            raise ValueError(f'{label}超出最终字幕或优先项范围 {number}')
+        return number - 1
+
+    cursor = review.get('resume_cue')
+    if cursor is not None:
+        cursor = {'video': video['id'], 'cue': index(cursor, cue_count, '续审条号')}
+    state = {
+        'confirmed': [index(n, item_count, '优先项编号') for n in review.get('confirmed_items', [])],
+        'deferred': [index(n, cue_count, '待定条号') for n in review.get('deferred_cues', [])],
+    }
+    return cursor, state
+
+
 def report_video(video, name, cues, audit):
     revisions = []
     revision_of = {}
@@ -259,6 +277,8 @@ def report_video(video, name, cues, audit):
     result['storageKey'] = 'long-video-subtitle-review:v1:' + sha256(
         json.dumps(result, ensure_ascii=False, sort_keys=True).encode('utf-8')
     ).hexdigest()
+    if 'delivery_audio' in video:
+        result['sourceAudio'] = video['delivery_audio'][0]
     return result
 
 
@@ -274,6 +294,13 @@ def render_report(jobs):
                   'variantOrDecimal': VARIANT_OR_DECIMAL.pattern, 'internalComma': INTERNAL_COMMA.pattern},
         'videos': [report_video(video, name, cues, audit) for video, name, cues, audit in jobs],
     }
+    data['initialStates'] = {}
+    for report, (video, _, cues, _) in zip(data['videos'], jobs):
+        cursor, state = review_setup(video, len(cues), len(report['pending']))
+        if cursor is not None:
+            data['initialCursor'] = cursor
+        if state['confirmed'] or state['deferred']:
+            data['initialStates'][report['storageKey']] = state
     embedded = json.dumps(data, ensure_ascii=False).replace('<', r'\u003c')
     return template.replace('/* REVIEW_SCRIPT */', script).replace('<!-- REVIEW_DATA -->', embedded)
 
@@ -302,7 +329,9 @@ def prepare_delivery(manifest):
     if not videos:
         raise ValueError('需要至少一个视频')
     names, ids, jobs = set(), set(), []
-    for video in videos:
+    has_cursor = False
+    for position, video in enumerate(videos, 1):
+        video.pop('delivery_audio', None)
         name = video['output']
         if not name.lower().endswith('.srt') or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
             raise ValueError(f'输出必须是不含路径的有效 SRT 文件名 {name}')
@@ -314,7 +343,19 @@ def prepare_delivery(manifest):
             baseline = read_srt(manifest.parent / video['baseline'])
             cues, audit = assemble(video, baseline)
             validate(video, cues)
-            review_items(video, cues)
+            items = review_items(video, cues)
+            cursor, _ = review_setup(video, len(cues), len(items))
+            if cursor is not None and has_cursor:
+                raise ValueError('同一份报告只能指定一个起始续审位置')
+            has_cursor = has_cursor or cursor is not None
+            if video.get('source_audio'):
+                audio = manifest.parent / video['source_audio']
+                if audio.suffix.lower() not in {'.m4a', '.mp3', '.wav', '.ogg', '.opus', '.webm', '.mp4'}:
+                    raise ValueError('原声附件须为浏览器可播放的 M4A、MP3、WAV、OGG、Opus、WebM 或 MP4 文件')
+                if not audio.is_file() or audio.stat().st_size == 0:
+                    raise ValueError(f'原声附件不存在或为空 {audio}')
+                label = '原声音轨' if len(videos) == 1 else f'原声音轨_{position:02d}'
+                video['delivery_audio'] = label + audio.suffix.lower(), audio
         except ValueError as issue:
             raise ValueError(f'视频 {video["id"]}：{issue}') from issue
         jobs.append((video, name, cues, audit))
@@ -388,8 +429,11 @@ def deliver(manifest, target):
     with TemporaryDirectory(prefix='subtitle-delivery-', dir=target.parent) as scratch:
         stage = Path(scratch) / 'delivery'
         stage.mkdir()
-        for _, name, cues, _ in jobs:
+        for video, name, cues, _ in jobs:
             write_srt(stage / name, cues)
+            if 'delivery_audio' in video:
+                audio_name, audio_path = video['delivery_audio']
+                shutil.copy2(audio_path, stage / audio_name)
         (stage / '字幕修正记录.html').write_text(report, encoding='utf-8')
         stage.rename(target)
     return [{'file': str(target / name), 'cues': len(cues), 'first_last': span(cues)} for _, name, cues, _ in jobs]

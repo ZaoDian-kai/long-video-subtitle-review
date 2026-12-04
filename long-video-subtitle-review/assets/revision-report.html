@@ -108,12 +108,27 @@
       .panel, .video { padding: 12px; }
       .pair { grid-template-columns: 1fr; }
     }
+  
+    .progress-tools { display: grid; gap: 4px; flex: 1 0 100%; }
+    .audio-tools audio { width: min(315px, 100%); height: 34px; }
+    .file-action { position: relative; display: inline-flex !important; align-items: center; border: 1px solid #a3b2c5; border-radius: 6px; background: white; color: var(--blue); padding: 5px 10px; cursor: pointer; overflow: hidden; }
+    .file-action input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+    .file-action:focus-within { outline: 2px solid var(--blue); outline-offset: 3px; }
+    #progress-status:empty, #edit-audio-status:empty { display: none; }
+    .row-actions { display: grid; gap: 4px; justify-items: start; }
+    .row-actions button { font-size: 13px; white-space: nowrap; padding: 3px 7px; }
+    th:nth-child(5) { width: 108px; }
+    tr.deferred > td { background: #ffe0e4; }
+    tr.deferred td:first-child { border-left: 4px solid var(--red); }
+    tr.resume-row td:first-child { box-shadow: inset 4px 0 var(--blue); }
+    .muted[role="status"] { overflow-wrap: anywhere; }
+
   </style>
 </head>
 <body>
   <header><h1>字幕修正记录</h1></header>
   <main>
-    <div class="toolbar" aria-label="字幕筛选">
+    <div id="review-toolbar" class="toolbar" aria-label="字幕审核工具">
       <label>视频<select id="video-filter"><option value="">全部视频</option></select></label>
       <label>定位字幕<input type="search" id="query" placeholder="字幕、时间码、条号或修订依据"></label>
       <div class="actions" aria-label="搜索结果导航">
@@ -122,6 +137,23 @@
         <span id="match-count" role="status" aria-live="polite"></span>
       </div>
       <label class="check"><input type="checkbox" id="changed-only">只看修订</label>
+      <label class="check"><input type="checkbox" id="pending-only">只看待定</label>
+
+      <div class="progress-tools">
+        <div class="actions">
+          <button id="save-progress" type="button" class="primary">保存进度</button>
+          <button id="restore-position" type="button">回到保存位置</button>
+          <button id="backup-progress" type="button">下载进度</button>
+          <label class="file-action">导入进度<input id="restore-file" type="file" accept=".json,application/json"></label>
+          <span id="progress-position" class="muted"></span>
+        </div>
+        <p id="progress-status" class="muted" role="status"></p>
+        <div class="audio-tools actions">
+          <audio id="source-player" aria-label="原声播放器" controls preload="none"></audio>
+          <label class="file-action">选择原片或音频<input id="source-picker" type="file" accept="audio/*,video/*,.m4a,.mp4"></label>
+          <span id="audio-status" class="muted" role="status"></span>
+        </div>
+      </div>
     </div>
     <section class="panel" aria-labelledby="priority-title">
       <div class="section-head">
@@ -144,6 +176,11 @@
       <p id="edit-context" class="reason muted"></p>
       <label class="editor-label">正确字幕<textarea id="edit-text" spellcheck="false"></textarea></label>
       <p id="edit-error" class="message error" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="edit-listen">听本条原声</button>
+        <button type="button" id="edit-stop">停止播放</button>
+        <span id="edit-audio-status" class="muted" role="status"></span>
+      </div>
       <div class="actions">
         <button type="submit" id="edit-save" class="primary">保存编辑</button>
         <button type="button" id="edit-cancel">取消</button>

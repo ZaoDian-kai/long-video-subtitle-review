@@ -81,22 +81,51 @@ function textIssue(text) {
   return '';
 }
 
-function loadState(video) {
+function stateKey(video) {return video.storageKey + ':review-2';}
+
+function unpackState(video, source = {}) {
+  const raw = source && typeof source === 'object' ? source : {};
   const edits = new Map();
   const confirmed = new Set();
+  const deferred = new Set();
+  const validIndex = (index,total) => Number.isInteger(index) && index >= 0 && index < total;
+  for (const [index,text] of Object.entries(raw.edits || {})) {
+    const cue = Number(index);
+    if (validIndex(cue,video.cues.length) && typeof text === 'string' && !textIssue(text)) edits.set(cue,text);
+  }
+  if (Array.isArray(raw.confirmed)) for (const i of raw.confirmed) {
+    if (validIndex(i,video.pending.length)) confirmed.add(i);
+  }
+  if (Array.isArray(raw.deferred)) for (const i of raw.deferred) {
+    if (validIndex(i,video.cues.length)) deferred.add(i);
+  }
+  return {edits,confirmed,deferred,available:true};
+}
+
+function loadState(video) {
+  const initial = report.initialStates?.[video.storageKey];
   try {
-    const state = JSON.parse(localStorage.getItem(video.storageKey) || '{}');
-    for (const [index, text] of Object.entries(state.edits || {})) {
-      const cue = Number(index);
-      if (Number.isInteger(cue) && cue >= 0 && cue < video.cues.length
-        && typeof text === 'string' && !textIssue(text)) edits.set(cue, text);
-    }
-    for (const index of Array.isArray(state.confirmed) ? state.confirmed : []) {
-      if (Number.isInteger(index) && index >= 0 && index < video.pending.length) confirmed.add(index);
-    }
-    return { edits, confirmed, available: true };
+    const stored = localStorage.getItem(stateKey(video)) ?? localStorage.getItem(video.storageKey);
+    return unpackState(video, stored ? JSON.parse(stored) : initial);
   } catch {
-    return { edits, confirmed, available: false };
+    return {...unpackState(video,initial),available:false};
+  }
+}
+
+function serializeState(state) {
+  return {edits:Object.fromEntries(state.edits),confirmed:[...state.confirmed],deferred:[...state.deferred]};
+}
+
+function persistState(group, announce = true) {
+  try {
+    localStorage.setItem(stateKey(group.video), JSON.stringify(serializeState(group.state)));
+    group.state.available = true;
+    if (announce) showStorage(group,'字幕修改已保存。');
+    return true;
+  } catch {
+    group.state.available = false;
+    if (announce) showStorage(group,'无法持久保存。关闭页面前请下载进度。',true);
+    return false;
   }
 }
 
@@ -119,21 +148,25 @@ function saveState(group, cue, text, item) {
     else state.edits.set(cue, text);
   }
   if (item !== null) state.confirmed.add(item);
-  try {
-    localStorage.setItem(group.video.storageKey, JSON.stringify({
-      edits: Object.fromEntries(state.edits), confirmed: [...state.confirmed],
-    }));
-    state.available = true;
-    showStorage(group, '进度已保存到当前浏览器。');
-  } catch {
-    state.available = false;
-    showStorage(group, '浏览器暂时无法保存进度。当前编辑可用于导出，关闭页面前请先下载 SRT。', true);
-  }
+  persistState(group);
+  refresh(group);
+}
+
+function defer(group,index) {
+  trackCue(group,index);
+  const latest = loadState(group.video);
+  if (latest.available && group.state.available) group.state = latest;
+  const deferred = group.state.deferred;
+  if (deferred.has(index)) deferred.delete(index);
+  else deferred.add(index);
+  persistState(group);
   refresh(group);
 }
 
 function edit(group, cue, item = null) {
   editing = { group, cue, item };
+  trackCue(group,cue);
+  $('edit-audio-status').textContent = '';
   const subtitle = group.video.cues[cue];
   $('edit-time').textContent = '第 ' + (cue + 1) + ' 条 · ' + span(subtitle);
   $('edit-context').textContent = item === null ? '' : group.video.pending[item].reason;
@@ -175,7 +208,7 @@ function priorityCard(group, item, index) {
   const pair = node('div', undefined, 'pair');
   pair.append(original, candidate);
   const actions = node('div', undefined, 'actions');
-  if (cueIndex !== null) actions.append(button('输入正确字幕', () => edit(group, cueIndex, index)));
+  if (cueIndex !== null) actions.append(button('输入正确字幕', () => edit(group, cueIndex, index)), button('听原声', () => listen(group,cueIndex)));
   const confirm = button(cueIndex === null ? '确认已核对' : '确认当前字幕',
     () => saveState(group, null, null, index));
   actions.append(confirm);
@@ -200,6 +233,8 @@ function originalCell(records, sourceLines, fallback) {
 
 function subtitleRow(group, cue, index) {
   const row = node('tr');
+  row.dataset.video = group.video.id;
+  row.dataset.cue = String(index);
   const time = node('td', undefined, 'time');
   time.append(node('small', '第 ' + (index + 1) + ' 条'), node('div', stamp(cue.start)), node('div', stamp(cue.end)));
   const revision = group.video.revisions[cue.revision];
@@ -213,11 +248,16 @@ function subtitleRow(group, cue, index) {
   const status = node('small', undefined, 'status');
   explanation.append(manual, status);
   const actions = node('td');
+  const actionList = node('div',undefined,'row-actions');
   const editButton = button('编辑', () => edit(group, index));
   editButton.setAttribute('aria-label', '编辑第 ' + (index + 1) + ' 条');
-  actions.append(editButton);
+  const pendingButton = button('待定',() => defer(group,index));
+  const listenButton = button('听原声',() => listen(group,index));
+  listenButton.setAttribute('aria-label','听第 ' + (index + 1) + ' 条原声');
+  actionList.append(editButton,pendingButton,listenButton);
+  actions.append(actionList);
   row.append(time, original, value, explanation, actions);
-  return { row, value, manual, status, baseRevised: Boolean(revision), index };
+  return { row, value, manual, status, pendingButton, baseRevised: Boolean(revision), index };
 }
 
 function removedRow(group, removed) {
@@ -302,7 +342,7 @@ function refresh(group, filter = true) {
   const { state, video } = group;
   const remaining = video.pending.length - state.confirmed.size;
   group.exportButton.disabled = remaining > 0;
-  group.gate.textContent = remaining ? '还有 ' + remaining + ' 项待确认' : '';
+  group.gate.textContent = remaining ? '还有 ' + remaining + ' 项待确认' : state.deferred.size ? state.deferred.size + ' 条待定 · 可导出候选稿' : '';
   for (const record of group.cueRows) {
     const index = record.index;
     const linked = group.confirmations.get(index) || [];
@@ -310,8 +350,12 @@ function refresh(group, filter = true) {
     const manual = state.edits.has(index);
     record.value.textContent = current(group, index);
     record.manual.textContent = manual ? '人工修订 · 网页保存' : '';
-    record.status.textContent = needsReview ? '待确认' : linked.length ? '已确认' : '';
-    record.status.classList.toggle('issue', needsReview);
+    const deferred = state.deferred.has(index);
+    record.status.textContent = deferred ? '待定' : needsReview ? '待确认' : linked.length ? '已确认' : '';
+    record.status.classList.toggle('issue', needsReview || deferred);
+    record.row.classList.toggle('deferred', deferred);
+    record.pendingButton.textContent = deferred ? '取消待定' : '待定';
+    record.pendingButton.setAttribute('aria-pressed',String(deferred));
     record.row.classList.toggle('revised', record.baseRevised || manual);
   }
   group.cards.forEach((record, index) => {
@@ -329,14 +373,16 @@ function refresh(group, filter = true) {
 function updateFilters() {
   const selected = $('video-filter').value;
   const changed = $('changed-only').checked;
-  let visible = 0, total = 0, remaining = 0, removed = 0;
+  const pendingOnly = $('pending-only').checked;
+  let visible = 0, total = 0, remaining = 0, removed = 0, deferredTotal = 0;
   const orderedCards = [];
   for (const group of groups) {
     const shown = !selected || selected === group.video.id;
     group.section.hidden = !shown;
     if (!shown) continue;
+    deferredTotal += group.state.deferred.size;
     for (const row of group.rows) {
-      row.row.hidden = changed && !row.row.classList.contains('revised');
+      row.row.hidden = (changed && !row.row.classList.contains('revised')) || (pendingOnly && !group.state.deferred.has(row.index));
       if (!row.row.hidden) {
         if (row.index === null) removed++;
         else visible++;
@@ -357,7 +403,7 @@ function updateFilters() {
     pending.replaceChildren(...cards);
   }
   $('priority-count').textContent = total ? remaining + ' 项待确认 · ' + (total - remaining) + ' 项已确认' : '没有待确认项';
-  $('result').textContent = '显示 ' + visible + ' 条字幕' + (removed ? ' · ' + removed + ' 条删除记录' : '');
+  $('result').textContent = '显示 ' + visible + ' 条字幕' + (removed ? ' · ' + removed + ' 条删除记录' : '') + (deferredTotal ? ' · 待定 ' + deferredTotal + ' 条' : '');
   findMatches();
 }
 
@@ -389,7 +435,10 @@ function showMatch(jump) {
   $('prev-match').disabled = $('next-match').disabled = matches.length < 2;
   if (row) {
     row.classList.add('current-match');
-    if (jump) row.scrollIntoView({ block: 'center', inline: 'nearest' });
+    if (jump) {
+      lastCue = cueForRow(row) || lastCue;
+      row.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
   }
 }
 
@@ -421,7 +470,7 @@ function exportSrt(group) {
   const url = URL.createObjectURL(srt);
   const link = node('a');
   link.href = url;
-  link.download = group.video.file;
+  link.download = group.state.deferred.size ? group.video.file.replace(/_网页审定\.srt$/,'_审核中.srt') : group.video.file;
   document.body.append(link);
   link.click();
   link.remove();
@@ -430,6 +479,250 @@ function exportSrt(group) {
   group.message.textContent = '已发起下载 · ' + entries.length + ' 条字幕';
 }
 
+
+const cursorKey = 'subtitle-review:cursor:' + report.videos.map(video => video.storageKey).join('|');
+let lastCue = null;
+let markRow = null;
+
+function checkedCursor(value) {
+  const group = groups.find(item => item.video.id === value?.video);
+  if (!group || !Number.isInteger(value.cue) || !group.cueRows[value.cue]) return null;
+  return { video: group.video.id, cue: value.cue };
+}
+
+function getCursor() {
+  try {
+    return checkedCursor(JSON.parse(localStorage.getItem(cursorKey) || 'null')) || checkedCursor(report.initialCursor);
+  } catch {
+    return checkedCursor(report.initialCursor);
+  }
+}
+
+function labelCursor() {
+  $('restore-position').disabled = !savedCursor;
+  $('progress-position').textContent = savedCursor ? '续审位置 · 第 ' + (savedCursor.cue + 1) + ' 条' : '';
+}
+
+function trackCue(group, index) {
+  if (index !== null) lastCue = { video: group.video.id, cue: index };
+}
+
+function cueForRow(row) {
+  if (!row?.dataset.video) return null;
+  return checkedCursor({ video: row.dataset.video, cue: Number(row.dataset.cue) });
+}
+
+function visibleCue() {
+  const toolbar = $('review-toolbar').getBoundingClientRect();
+  const x = Math.floor(window.innerWidth * 0.50);
+  for (let y = Math.max(12, Math.ceil(toolbar.bottom) + 12); y < window.innerHeight - 12; y += 36) {
+    const value = cueForRow(document.elementFromPoint(x, y)?.closest('tbody tr'));
+    if (value) return value;
+  }
+  return lastCue || savedCursor;
+}
+
+function savePosition() {
+  const cue = visibleCue();
+  if (!cue) {
+    $('progress-status').textContent = '先定位到一条字幕，再保存位置。';
+    return;
+  }
+  savedCursor = cue;
+  labelCursor();
+  const statesSaved = groups.map(group => persistState(group, false)).every(Boolean);
+  try {
+    localStorage.setItem(cursorKey, JSON.stringify(cue));
+    $('progress-status').textContent = statesSaved ? '已保存字幕修改和续审位置。' : '位置已保存，部分修改请下载进度备份。';
+  } catch {
+    $('progress-status').textContent = '当前浏览器无法持久保存。请下载进度备份。';
+  }
+}
+
+function goToCursor() {
+  if (!savedCursor) return;
+  const group = groups.find(item => item.video.id === savedCursor.video);
+  const row = group?.cueRows[savedCursor.cue]?.row;
+  if (!row) return;
+  if (group.section.hidden || row.hidden) {
+    $('video-filter').value = group.video.id;
+    $('changed-only').checked = $('pending-only').checked = false;
+    updateFilters();
+  }
+  markRow?.classList.remove('resume-row');
+  markRow = row;
+  row.classList.add('resume-row');
+  if (audioVideo !== group.video.id) selectAudio(group);
+  row.scrollIntoView({block:'center', inline:'nearest'});
+  trackCue(group, savedCursor.cue);
+}
+
+function clickDownload(data, name, mime) {
+  const url = URL.createObjectURL(new Blob([data], {type:mime}));
+  const link = node('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function backupProgress() {
+  const snapshot = {schema: 'subtitle-review-progress-2', cursor: savedCursor || visibleCue(), videos:{}};
+  for (const group of groups) snapshot.videos[group.video.storageKey] = serializeState(group.state);
+  clickDownload(JSON.stringify(snapshot, null, 2), '字幕审核进度.json', 'application/json;charset=utf-8');
+  $('progress-status').textContent = '已下载字幕审核进度。';
+}
+
+async function restoreBackup(file) {
+  if (!file) return;
+  try {
+    const snapshot = JSON.parse(await file.text());
+    if (snapshot.schema !== 'subtitle-review-progress-2' || !snapshot.videos
+        || groups.some(group => !Object.hasOwn(snapshot.videos, group.video.storageKey))) {
+      throw new Error('这份备份与当前字幕页面不匹配。');
+    }
+    for (const group of groups) {
+      const restored = unpackState(group.video, snapshot.videos[group.video.storageKey]);
+      const existing = group.state;
+      for (const [index,text] of restored.edits) existing.edits.set(index,text);
+      for (const index of restored.confirmed) existing.confirmed.add(index);
+      for (const index of restored.deferred) existing.deferred.add(index);
+      persistState(group, false);
+      refresh(group, false);
+    }
+    savedCursor = checkedCursor(snapshot.cursor) || savedCursor;
+    if (savedCursor) {
+      try {localStorage.setItem(cursorKey, JSON.stringify(savedCursor));} catch {}
+    }
+    updateFilters();
+    labelCursor();
+    goToCursor();
+    $('progress-status').textContent = '已合并进度备份。';
+  } catch (error) {
+    $('progress-status').textContent = error.message || '无法读取这份进度备份。';
+  }
+}
+
+const player = $('source-player');
+const chosenSources = new Map();
+let audioVideo = null;
+let clipEnd = null;
+let playbackSerial = 0;
+let playTimer = 0;
+function stopClip() {
+  clearInterval(playTimer);
+  playTimer = 0;
+  clipEnd = null;
+  player.pause();
+}
+function finishClip() {
+  if (clipEnd !== null && player.currentTime >= clipEnd) stopClip();
+  if (player.ended) stopClip();
+}
+function audioStatus(value) { $('audio-status').textContent = value; }
+function selectAudio(group) {
+  const video = group?.video;
+  const chosen = chosenSources.get(video?.id);
+  const source = chosen?.url || video?.sourceAudio;
+  ++playbackSerial;
+  stopClip();
+  audioVideo = video?.id ?? null;
+  if (!source) {
+    if (player.hasAttribute('src')) {
+      player.removeAttribute('src');
+      player.load();
+    }
+    audioStatus(video ? '选择这支视频的原片或音频后，可按条复听。' : '先选视频，再为它选择原片或音频。');
+    return;
+  }
+  if (player.getAttribute('src') !== source) player.src = source;
+  audioStatus(video.id + ' · ' + (chosen?.name || '使用同目录的原声音轨'));
+}
+
+async function listen(group, index) {
+  trackCue(group,index);
+  if (audioVideo !== group.video.id) selectAudio(group);
+  if (!player.getAttribute('src')) {
+    if (editor.open) $('edit-audio-status').textContent = '请先关闭编辑框，为这支视频选择原片或音频。';
+    else $('source-picker').focus();
+    return;
+  }
+  stopClip();
+  const request = ++playbackSerial;
+  const cue = group.video.cues[index];
+  try {
+    if (player.readyState === 0) {
+      await new Promise((resolve,reject) => {
+        const owner = new AbortController();
+        const timeout = setTimeout(() => {owner.abort();reject(new Error('音轨读取超时'));}, 8000);
+        const settle = fn => () => {clearTimeout(timeout);owner.abort();fn();};
+        player.addEventListener('loadedmetadata',settle(resolve),{signal:owner.signal});
+        player.addEventListener('error',settle(() => reject(new Error('找不到音轨'))),{signal:owner.signal});
+        player.load();
+      });
+    }
+    if (request !== playbackSerial) return;
+    if (!Number.isFinite(player.duration) || cue.start / 1000 >= player.duration) throw new Error('音轨与字幕时轴不匹配');
+    clipEnd = Math.min(cue.end / 1000, player.duration);
+    player.currentTime = cue.start / 1000;
+    await player.play();
+    if (request !== playbackSerial) return;
+    playTimer = setInterval(finishClip, 40);
+    audioStatus('第 ' + (index + 1) + ' 条 · ' + span(cue));
+    if (editor.open) $('edit-audio-status').textContent = '已播放第 ' + (index + 1) + ' 条原声';
+  } catch (error) {
+    if (request !== playbackSerial) return;
+    audioStatus((error.message || '无法播放') + '。可以手动选择原片或音频。');
+    if (editor.open) $('edit-audio-status').textContent = '播放失败。可先关闭编辑框，再选择原声文件。';
+  }
+}
+player.addEventListener('timeupdate',finishClip);
+player.addEventListener('ended',stopClip);
+player.addEventListener('pause',() => {clearInterval(playTimer);playTimer=0;});
+player.addEventListener('error',() => audioStatus('旁边的音轨无法读取。可以手动选择原片或音频。'));
+$('source-picker').addEventListener('change',event=>{
+  const file = event.target.files[0];
+  if (!file) return;
+  event.target.value = '';
+  const selected = $('video-filter').value || audioVideo;
+  const group = groups.find(item => item.video.id === selected);
+  if (!group) {
+    audioStatus('先在视频菜单选中一支视频，再选择它的原片或音频。');
+    $('video-filter').focus();
+    return;
+  }
+  const previous = chosenSources.get(group.video.id);
+  chosenSources.set(group.video.id, {url: URL.createObjectURL(file), name:file.name});
+  selectAudio(group);
+  if (previous) URL.revokeObjectURL(previous.url);
+});
+$('edit-listen').addEventListener('click',() => {
+  if (editing) listen(editing.group,editing.cue);
+});
+$('edit-stop').addEventListener('click',() => {
+  ++playbackSerial;
+  stopClip();
+});
+editor.addEventListener('close',() => {++playbackSerial;stopClip();});
+
+let savedCursor = null;
+$('save-progress').addEventListener('click',savePosition);
+$('restore-position').addEventListener('click',goToCursor);
+$('backup-progress').addEventListener('click',backupProgress);
+$('restore-file').addEventListener('change',event => {
+  restoreBackup(event.target.files[0]);
+  event.target.value = '';
+});
+document.addEventListener('keydown',event=>{
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's' && !editor.open) {
+    event.preventDefault();
+    savePosition();
+  }
+});
+
+
 for (const video of report.videos) {
   const group = createGroup(video);
   groups.push(group);
@@ -437,7 +730,10 @@ for (const video of report.videos) {
   $('videos').append(group.section);
   refresh(group, false);
 }
-for (const id of ['video-filter', 'changed-only']) $(id).addEventListener('change', () => {
+$('video-filter').addEventListener('change', () => {
+  selectAudio(groups.find(group => group.video.id === $('video-filter').value) || (groups.length === 1 ? groups[0] : null));
+});
+for (const id of ['video-filter', 'changed-only', 'pending-only']) $(id).addEventListener('change', () => {
   updateFilters();
   showMatch(true);
 });
@@ -453,10 +749,14 @@ $('query').addEventListener('keydown', event => {
 $('prev-match').addEventListener('click', () => moveMatch(-1));
 $('next-match').addEventListener('click', () => moveMatch(1));
 window.addEventListener('storage', event => {
-  const group = groups.find(item => item.video.storageKey === event.key);
+  const group = groups.find(item => stateKey(item.video) === event.key);
   if (group && group.state.available) {
     group.state = loadState(group.video);
     refresh(group);
   }
 });
 updateFilters();
+savedCursor = getCursor();
+selectAudio(groups.find(group => group.video.id === savedCursor?.video) || (groups.length === 1 ? groups[0] : null));
+labelCursor();
+if (savedCursor) requestAnimationFrame(() => requestAnimationFrame(goToCursor));
